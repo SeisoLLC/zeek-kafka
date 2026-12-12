@@ -64,8 +64,10 @@ done
 
 if [[ "${ZEEK_KAFKA_OS}" == "ubuntu" ]]; then
   ZEEK_KAFKA_OS="ubuntu:24.04"
+  ZEEK_KAFKA_DOCKERFILE_OS="ubuntu-20.04"
 elif [[ "${ZEEK_KAFKA_OS}" == "centos" ]]; then
   ZEEK_KAFKA_OS="centos:8"
+  ZEEK_KAFKA_DOCKERFILE_OS="centos-8"
 else
   echo "OS must be ubuntu or centos"
   exit 1
@@ -74,4 +76,5 @@ fi
 # docker compose down
 COMPOSE_PROJECT_NAME="${PROJECT_NAME}" \
   ZEEK_KAFKA_OS="${ZEEK_KAFKA_OS}" \
+  ZEEK_KAFKA_DOCKERFILE_OS="${ZEEK_KAFKA_DOCKERFILE_OS}" \
   docker compose down
