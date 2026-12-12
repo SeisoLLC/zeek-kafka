@@ -92,8 +92,11 @@ private:
   std::map<std::string, std::string> additional_message_values;
   std::string topic_name;
   std::string topic_name_override;
-  std::string key_name;          // 存储 key 配置
+  std::string key_name;          // 存储 key 配置 (static key, fallback for key_column)
   std::string key_name_override; // 用于存储 key 配置的覆盖值
+  std::string key_column;          // name of the log column used as message key
+  std::string key_column_override; // per-filter override of key_column
+  int key_column_index;            // index of key_column in fields (-1: unset or not found)
   std::string stream_name;       // 存储 日志类型 配置
   std::map<std::string, std::string> headers; // 存储 Headers 配置
   RdKafka::Headers *

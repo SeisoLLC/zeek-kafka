@@ -18,6 +18,8 @@
 #include "KafkaWriter.h"
 #include "events.bif.h"
 #include "zeek/Dict.h"
+#include <zeek/Event.h>
+#include <zeek/Val.h>
 
 using namespace zeek::logging;
 using namespace writer;
@@ -101,6 +103,10 @@ KafkaWriter::KafkaWriter(WriterFrontend *frontend)
   // key name - thread local copy
   key_name.assign((const char *)BifConst::Kafka::key_name->Bytes(),
                   BifConst::Kafka::key_name->Len());
+  // key column - thread local copy
+  key_column.assign((const char *)BifConst::Kafka::key_column->Bytes(),
+                    BifConst::Kafka::key_column->Len());
+  key_column_index = -1;
   // headers - thread local copy
   ToStdMap(headers, BifConst::Kafka::headers->AsTableVal());
 }
@@ -169,6 +175,32 @@ bool KafkaWriter::DoInit(const WriterInfo &info, int num_fields,
 
   if (mocking) {
     raise_topic_resolved_event(topic_name);
+  }
+
+  // key_column: per-record message key taken from a log column
+  key_column_override = GetConfigValue(info, "key_column");
+  if (!key_column_override.empty()) {
+    key_column = key_column_override;
+  }
+
+  key_column_index = -1;
+  if (!key_column.empty()) {
+    for (int i = 0; i < num_fields; ++i) {
+      if (fields[i]->name && key_column == fields[i]->name) {
+        key_column_index = i;
+        break;
+      }
+      if (fields[i]->secondary_name &&
+          key_column == fields[i]->secondary_name) {
+        key_column_index = i;
+        break;
+      }
+    }
+    if (key_column_index < 0) {
+      MsgThread::Warning(
+          Fmt("KafkaWriter::DoInit: key_column '%s' not found in log fields for path '%s'. Falling back to static key or partition round-robin.",
+              key_column.c_str(), info.path));
+    }
   }
 
   // key初始化
@@ -345,9 +377,40 @@ bool KafkaWriter::DoWrite(int num_fields, const threading::Field *const *fields,
     size_t payload_len = strlen(raw);
 
     // 准备消息的键
-    const std::string *key_ptr = &key_name;
-    const void *key_data = key_ptr->data();
-    size_t key_len = key_ptr->size();
+    std::string dynamic_key_holder;
+    const void *key_data = nullptr;
+    size_t key_len = 0;
+
+    if (key_column_index >= 0 && key_column_index < num_fields &&
+        vals[key_column_index] && vals[key_column_index]->present) {
+      threading::Value *kval = vals[key_column_index];
+      if (kval->type == zeek::TYPE_STRING) {
+        if (kval->val.string_val.data && kval->val.string_val.length > 0) {
+          key_data = kval->val.string_val.data;
+          key_len = kval->val.string_val.length;
+        }
+      } else {
+        ODesc kdesc;
+        formatter->Describe(&kdesc, kval);
+        dynamic_key_holder = (const char *)kdesc.Bytes();
+        if (dynamic_key_holder.size() >= 2 &&
+            dynamic_key_holder.front() == '"' &&
+            dynamic_key_holder.back() == '"') {
+          dynamic_key_holder =
+              dynamic_key_holder.substr(1, dynamic_key_holder.size() - 2);
+        }
+        if (!dynamic_key_holder.empty()) {
+          key_data = dynamic_key_holder.data();
+          key_len = dynamic_key_holder.size();
+        }
+      }
+    }
+
+    // No usable value in key_column: fall back to the static key_name
+    if (key_len == 0 && !key_name.empty()) {
+      key_data = key_name.data();
+      key_len = key_name.size();
+    }
 
     // 创建 RdKafka::Headers 对象
     RdKafka::Headers *kafkaHeaders = CreateHeaders();
@@ -444,7 +507,7 @@ bool KafkaWriter::DoHeartbeat(double network_time, double current_time) {
 void KafkaWriter::raise_topic_resolved_event(const std::string topic) {
   if (kafka_topic_resolved_event) {
     zeek::Args args;
-    args.emplace_back(make_intrusive<StringVal>(topic.c_str()));
+    args.emplace_back(zeek::make_intrusive<zeek::StringVal>(topic.c_str()));
     zeek::event_mgr.Enqueue(kafka_topic_resolved_event, std::move(args));
   }
 }

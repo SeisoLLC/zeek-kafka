@@ -330,6 +330,30 @@ The name of the topic in Kafka where all Zeek logs will be sent to.
 redef Kafka::topic_name = "zeek";
 ```
 
+### `key_name`
+
+A static message key sent with every message. Leave it empty (the default) to
+send messages without a key, so librdkafka spreads them over the partitions.
+Can be set per filter with `$config = table(["key_name"] = "...")`.
+
+```
+redef Kafka::key_name = "zeek";
+```
+
+### `key_column`
+
+The name of a log column whose value is used as the message key of each
+record, so that all records with the same value (e.g. the same `uid` or host)
+land in the same partition. Can be set per filter with
+`$config = table(["key_column"] = "...")`, which also lets each log use a
+different column. If the column does not exist in a log, a warning is reported
+at startup; if a record's value is unset or empty, `key_name` is used instead
+(or no key when `key_name` is empty).
+
+```
+redef Kafka::key_column = "uid";
+```
+
 ### `kafka_conf`
 
 The global configuration settings for Kafka. These values are passed through
