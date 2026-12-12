@@ -32,11 +32,50 @@ void ToStdMap(std::map<std::string, std::string> &m, zeek::TableVal *t) {
     m.insert(m.begin(), std::pair<std::string, std::string>(key, value));
   }
 }
+
+// Pull the Zeek connection uid out of a JSON log entry so a failed delivery
+// can be traced back to its connection without logging the whole payload.
+std::string ExtractUid(const RdKafka::Message &message) {
+  static const std::string marker = "\"uid\":\"";
+  std::string payload(static_cast<const char *>(message.payload()),
+                      message.len());
+  size_t start = payload.find(marker);
+  if (start == std::string::npos)
+    return "-";
+  start += marker.size();
+  size_t end = payload.find('"', start);
+  if (end == std::string::npos)
+    return "-";
+  return payload.substr(start, end - start);
+}
+
+const char *StatusName(RdKafka::Message::Status status) {
+  switch (status) {
+  case RdKafka::Message::MSG_STATUS_NOT_PERSISTED:
+    return "not persisted";
+  case RdKafka::Message::MSG_STATUS_POSSIBLY_PERSISTED:
+    return "possibly persisted";
+  case RdKafka::Message::MSG_STATUS_PERSISTED:
+    return "persisted";
+  }
+  return "unknown";
+}
 } // namespace
+
+void KafkaWriter::DeliveryReport::dr_cb(RdKafka::Message &message) {
+  if (message.err() == RdKafka::ERR_NO_ERROR)
+    return;
+
+  writer->Error(writer->Fmt(
+      "Kafka delivery failed: topic=%s error=%s status=%s uid=%s",
+      message.topic_name().c_str(), message.errstr().c_str(),
+      StatusName(message.status()), ExtractUid(message).c_str()));
+}
 
 // The Constructor is called once for each log filter that uses this log writer.
 KafkaWriter::KafkaWriter(WriterFrontend *frontend)
-    : WriterBackend(frontend), formatter(NULL), producer(NULL), topic(NULL) {
+    : WriterBackend(frontend), formatter(NULL), producer(NULL), topic(NULL),
+      delivery_report(this) {
   /**
    * We need thread-local copies of all user-defined settings coming from zeek
    * scripting land.  accessing these is not thread-safe and 'DoInit' is
@@ -184,6 +223,7 @@ bool KafkaWriter::DoInit(const WriterInfo &info, int num_fields,
   // kafka global configuration
   std::string err;
   conf = RdKafka::Conf::create(RdKafka::Conf::CONF_GLOBAL);
+  topic_conf = RdKafka::Conf::create(RdKafka::Conf::CONF_TOPIC);
 
   // apply the user-defined settings to kafka
   std::map<std::string, std::string>::iterator i;
@@ -197,6 +237,19 @@ bool KafkaWriter::DoInit(const WriterInfo &info, int num_fields,
                 err.c_str()));
       return false;
     }
+
+    // Topic-level settings (e.g. message.timeout.ms) must also go on the
+    // topic handle's own conf: the handle created below takes precedence over
+    // the global conf's defaults. Global-only keys are rejected here, which is
+    // expected.
+    std::string topic_err;
+    topic_conf->set(key, val, topic_err);
+  }
+
+  // report every message that librdkafka fails to deliver
+  if (RdKafka::Conf::CONF_OK != conf->set("dr_cb", &delivery_report, err)) {
+    Error(Fmt("Failed to set delivery report callback: %s", err.c_str()));
+    return false;
   }
 
   if (is_debug) {
@@ -218,7 +271,6 @@ bool KafkaWriter::DoInit(const WriterInfo &info, int num_fields,
     }
 
     // create handle to topic
-    topic_conf = RdKafka::Conf::create(RdKafka::Conf::CONF_TOPIC);
     topic = RdKafka::Topic::create(producer, topic_name, topic_conf, err);
     if (!topic) {
       Error(Fmt("Failed to create topic handle: %s", err.c_str()));
@@ -260,10 +312,10 @@ bool KafkaWriter::DoFinish(double network_time) {
 
     delete topic;
     delete producer;
-    delete topic_conf;
   }
   delete formatter;
   delete conf;
+  delete topic_conf;
 
   return success;
 }

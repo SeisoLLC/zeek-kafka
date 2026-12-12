@@ -64,6 +64,20 @@ protected:
   virtual bool DoHeartbeat(double network_time, double current_time);
 
 private:
+  /**
+   * Receives librdkafka's per-message delivery result. Without it, a message
+   * that fails after produce() has accepted it (e.g. message.timeout.ms
+   * expiring while brokers are unreachable) is dropped silently.
+   */
+  class DeliveryReport : public RdKafka::DeliveryReportCb {
+  public:
+    explicit DeliveryReport(KafkaWriter *writer) : writer(writer) {}
+    void dr_cb(RdKafka::Message &message) override;
+
+  private:
+    KafkaWriter *writer;
+  };
+
   std::mutex producer_mutex;
   std::mutex config_mutex;
   std::string GetConfigValue(const WriterInfo &info,
@@ -89,6 +103,7 @@ private:
   RdKafka::Topic *topic;
   RdKafka::Conf *conf;
   RdKafka::Conf *topic_conf;
+  DeliveryReport delivery_report;
 };
 
 } // namespace zeek::logging::writer
