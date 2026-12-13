@@ -40,7 +40,7 @@ services:
   zeek:
     build:
       context: containers/zeek
-      dockerfile: Dockerfile.${ZEEK_KAFKA_OS}
+      dockerfile: Dockerfile.${ZEEK_KAFKA_DOCKERFILE_OS}
       cache_from:
         - zeek-kafka_zeek:latest
         - ${ZEEK_KAFKA_OS}

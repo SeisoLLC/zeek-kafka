@@ -42,6 +42,17 @@ export {
         ## Destination kafka topic name
         const topic_name: string = "zeek" &redef;
 
+        ## Define which log column to use as the Kafka message key for partitioning.
+        ## If configured, the value of this column in each log record will be used as the message key.
+        ## Can be overridden per-filter via $config = table(["key_column"] = "col_name").
+        const key_column: string = "" &redef;
+
+        ## Define static key name (fallback if key_column is empty or unset)
+        const key_name: string = "" &redef;
+
+        ## 定义headers
+        const headers: table[string] of string = table() &redef;
+
         ## Maximum wait on shutdown in milliseconds
         const max_wait_on_shutdown: count = 3000 &redef;
 
@@ -50,7 +61,7 @@ export {
 
         ## Any additional configs to pass to librdkafka
         const kafka_conf: table[string] of string = table(
-                ["metadata.broker.list"] = "localhost:9092"
+                ["bootstrap.servers"] = "localhost:9092"
         ) &redef;
 
         ##  Key value pairs that will be added to outgoing messages at the root level
@@ -65,4 +76,3 @@ export {
 
         const mock: bool = F &redef;
 }
-
