@@ -196,8 +196,10 @@ echo "==================================================="
 
 if [[ "${ZEEK_KAFKA_OS}" == "ubuntu" ]]; then
   ZEEK_KAFKA_OS="ubuntu:20.04"
+  ZEEK_KAFKA_DOCKERFILE_OS="ubuntu-20.04"
 elif [[ "${ZEEK_KAFKA_OS}" == "centos" ]]; then
   ZEEK_KAFKA_OS="centos:8"
+  ZEEK_KAFKA_DOCKERFILE_OS="centos-8"
 else
   echo "OS must be ubuntu or centos"
   exit 1
@@ -211,6 +213,7 @@ if [[ "$SKIP_REBUILD_ZEEK" = false ]]; then
     OUR_SCRIPTS_PATH=${OUR_SCRIPTS_PATH} \
     PLUGIN_ROOT_DIR=${PLUGIN_ROOT_DIR} \
     ZEEK_KAFKA_OS=${ZEEK_KAFKA_OS} \
+    ZEEK_KAFKA_DOCKERFILE_OS=${ZEEK_KAFKA_DOCKERFILE_OS} \
     docker compose up -d --build
 else
   COMPOSE_PROJECT_NAME="${PROJECT_NAME}" \
@@ -219,6 +222,7 @@ else
     OUR_SCRIPTS_PATH=${OUR_SCRIPTS_PATH} \
     PLUGIN_ROOT_DIR=${PLUGIN_ROOT_DIR} \
     ZEEK_KAFKA_OS=${ZEEK_KAFKA_OS} \
+    ZEEK_KAFKA_DOCKERFILE_OS=${ZEEK_KAFKA_DOCKERFILE_OS} \
     docker compose up -d
 fi
 

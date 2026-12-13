@@ -18,6 +18,8 @@
 #include "KafkaWriter.h"
 #include "events.bif.h"
 #include "zeek/Dict.h"
+#include <zeek/Event.h>
+#include <zeek/Val.h>
 
 using namespace zeek::logging;
 using namespace writer;
@@ -32,11 +34,50 @@ void ToStdMap(std::map<std::string, std::string> &m, zeek::TableVal *t) {
     m.insert(m.begin(), std::pair<std::string, std::string>(key, value));
   }
 }
+
+// Pull the Zeek connection uid out of a JSON log entry so a failed delivery
+// can be traced back to its connection without logging the whole payload.
+std::string ExtractUid(const RdKafka::Message &message) {
+  static const std::string marker = "\"uid\":\"";
+  std::string payload(static_cast<const char *>(message.payload()),
+                      message.len());
+  size_t start = payload.find(marker);
+  if (start == std::string::npos)
+    return "-";
+  start += marker.size();
+  size_t end = payload.find('"', start);
+  if (end == std::string::npos)
+    return "-";
+  return payload.substr(start, end - start);
+}
+
+const char *StatusName(RdKafka::Message::Status status) {
+  switch (status) {
+  case RdKafka::Message::MSG_STATUS_NOT_PERSISTED:
+    return "not persisted";
+  case RdKafka::Message::MSG_STATUS_POSSIBLY_PERSISTED:
+    return "possibly persisted";
+  case RdKafka::Message::MSG_STATUS_PERSISTED:
+    return "persisted";
+  }
+  return "unknown";
+}
 } // namespace
+
+void KafkaWriter::DeliveryReport::dr_cb(RdKafka::Message &message) {
+  if (message.err() == RdKafka::ERR_NO_ERROR)
+    return;
+
+  writer->Error(writer->Fmt(
+      "Kafka delivery failed: topic=%s error=%s status=%s uid=%s",
+      message.topic_name().c_str(), message.errstr().c_str(),
+      StatusName(message.status()), ExtractUid(message).c_str()));
+}
 
 // The Constructor is called once for each log filter that uses this log writer.
 KafkaWriter::KafkaWriter(WriterFrontend *frontend)
-    : WriterBackend(frontend), formatter(NULL), producer(NULL), topic(NULL) {
+    : WriterBackend(frontend), formatter(NULL), producer(NULL), topic(NULL),
+      delivery_report(this) {
   /**
    * We need thread-local copies of all user-defined settings coming from zeek
    * scripting land.  accessing these is not thread-safe and 'DoInit' is
@@ -62,6 +103,10 @@ KafkaWriter::KafkaWriter(WriterFrontend *frontend)
   // key name - thread local copy
   key_name.assign((const char *)BifConst::Kafka::key_name->Bytes(),
                   BifConst::Kafka::key_name->Len());
+  // key column - thread local copy
+  key_column.assign((const char *)BifConst::Kafka::key_column->Bytes(),
+                    BifConst::Kafka::key_column->Len());
+  key_column_index = -1;
   // headers - thread local copy
   ToStdMap(headers, BifConst::Kafka::headers->AsTableVal());
 }
@@ -132,6 +177,32 @@ bool KafkaWriter::DoInit(const WriterInfo &info, int num_fields,
     raise_topic_resolved_event(topic_name);
   }
 
+  // key_column: per-record message key taken from a log column
+  key_column_override = GetConfigValue(info, "key_column");
+  if (!key_column_override.empty()) {
+    key_column = key_column_override;
+  }
+
+  key_column_index = -1;
+  if (!key_column.empty()) {
+    for (int i = 0; i < num_fields; ++i) {
+      if (fields[i]->name && key_column == fields[i]->name) {
+        key_column_index = i;
+        break;
+      }
+      if (fields[i]->secondary_name &&
+          key_column == fields[i]->secondary_name) {
+        key_column_index = i;
+        break;
+      }
+    }
+    if (key_column_index < 0) {
+      MsgThread::Warning(
+          Fmt("KafkaWriter::DoInit: key_column '%s' not found in log fields for path '%s'. Falling back to static key or partition round-robin.",
+              key_column.c_str(), info.path));
+    }
+  }
+
   // key初始化
   key_name_override = GetConfigValue(info, "key_name");
 
@@ -184,6 +255,7 @@ bool KafkaWriter::DoInit(const WriterInfo &info, int num_fields,
   // kafka global configuration
   std::string err;
   conf = RdKafka::Conf::create(RdKafka::Conf::CONF_GLOBAL);
+  topic_conf = RdKafka::Conf::create(RdKafka::Conf::CONF_TOPIC);
 
   // apply the user-defined settings to kafka
   std::map<std::string, std::string>::iterator i;
@@ -197,6 +269,19 @@ bool KafkaWriter::DoInit(const WriterInfo &info, int num_fields,
                 err.c_str()));
       return false;
     }
+
+    // Topic-level settings (e.g. message.timeout.ms) must also go on the
+    // topic handle's own conf: the handle created below takes precedence over
+    // the global conf's defaults. Global-only keys are rejected here, which is
+    // expected.
+    std::string topic_err;
+    topic_conf->set(key, val, topic_err);
+  }
+
+  // report every message that librdkafka fails to deliver
+  if (RdKafka::Conf::CONF_OK != conf->set("dr_cb", &delivery_report, err)) {
+    Error(Fmt("Failed to set delivery report callback: %s", err.c_str()));
+    return false;
   }
 
   if (is_debug) {
@@ -218,7 +303,6 @@ bool KafkaWriter::DoInit(const WriterInfo &info, int num_fields,
     }
 
     // create handle to topic
-    topic_conf = RdKafka::Conf::create(RdKafka::Conf::CONF_TOPIC);
     topic = RdKafka::Topic::create(producer, topic_name, topic_conf, err);
     if (!topic) {
       Error(Fmt("Failed to create topic handle: %s", err.c_str()));
@@ -260,10 +344,10 @@ bool KafkaWriter::DoFinish(double network_time) {
 
     delete topic;
     delete producer;
-    delete topic_conf;
   }
   delete formatter;
   delete conf;
+  delete topic_conf;
 
   return success;
 }
@@ -293,9 +377,40 @@ bool KafkaWriter::DoWrite(int num_fields, const threading::Field *const *fields,
     size_t payload_len = strlen(raw);
 
     // 准备消息的键
-    const std::string *key_ptr = &key_name;
-    const void *key_data = key_ptr->data();
-    size_t key_len = key_ptr->size();
+    std::string dynamic_key_holder;
+    const void *key_data = nullptr;
+    size_t key_len = 0;
+
+    if (key_column_index >= 0 && key_column_index < num_fields &&
+        vals[key_column_index] && vals[key_column_index]->present) {
+      threading::Value *kval = vals[key_column_index];
+      if (kval->type == zeek::TYPE_STRING) {
+        if (kval->val.string_val.data && kval->val.string_val.length > 0) {
+          key_data = kval->val.string_val.data;
+          key_len = kval->val.string_val.length;
+        }
+      } else {
+        ODesc kdesc;
+        formatter->Describe(&kdesc, kval);
+        dynamic_key_holder = (const char *)kdesc.Bytes();
+        if (dynamic_key_holder.size() >= 2 &&
+            dynamic_key_holder.front() == '"' &&
+            dynamic_key_holder.back() == '"') {
+          dynamic_key_holder =
+              dynamic_key_holder.substr(1, dynamic_key_holder.size() - 2);
+        }
+        if (!dynamic_key_holder.empty()) {
+          key_data = dynamic_key_holder.data();
+          key_len = dynamic_key_holder.size();
+        }
+      }
+    }
+
+    // No usable value in key_column: fall back to the static key_name
+    if (key_len == 0 && !key_name.empty()) {
+      key_data = key_name.data();
+      key_len = key_name.size();
+    }
 
     // 创建 RdKafka::Headers 对象
     RdKafka::Headers *kafkaHeaders = CreateHeaders();
@@ -392,7 +507,7 @@ bool KafkaWriter::DoHeartbeat(double network_time, double current_time) {
 void KafkaWriter::raise_topic_resolved_event(const std::string topic) {
   if (kafka_topic_resolved_event) {
     zeek::Args args;
-    args.emplace_back(make_intrusive<StringVal>(topic.c_str()));
+    args.emplace_back(zeek::make_intrusive<zeek::StringVal>(topic.c_str()));
     zeek::event_mgr.Enqueue(kafka_topic_resolved_event, std::move(args));
   }
 }

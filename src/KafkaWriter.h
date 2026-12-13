@@ -64,6 +64,20 @@ protected:
   virtual bool DoHeartbeat(double network_time, double current_time);
 
 private:
+  /**
+   * Receives librdkafka's per-message delivery result. Without it, a message
+   * that fails after produce() has accepted it (e.g. message.timeout.ms
+   * expiring while brokers are unreachable) is dropped silently.
+   */
+  class DeliveryReport : public RdKafka::DeliveryReportCb {
+  public:
+    explicit DeliveryReport(KafkaWriter *writer) : writer(writer) {}
+    void dr_cb(RdKafka::Message &message) override;
+
+  private:
+    KafkaWriter *writer;
+  };
+
   std::mutex producer_mutex;
   std::mutex config_mutex;
   std::string GetConfigValue(const WriterInfo &info,
@@ -78,8 +92,11 @@ private:
   std::map<std::string, std::string> additional_message_values;
   std::string topic_name;
   std::string topic_name_override;
-  std::string key_name;          // 存储 key 配置
+  std::string key_name;          // 存储 key 配置 (static key, fallback for key_column)
   std::string key_name_override; // 用于存储 key 配置的覆盖值
+  std::string key_column;          // name of the log column used as message key
+  std::string key_column_override; // per-filter override of key_column
+  int key_column_index;            // index of key_column in fields (-1: unset or not found)
   std::string stream_name;       // 存储 日志类型 配置
   std::map<std::string, std::string> headers; // 存储 Headers 配置
   RdKafka::Headers *
@@ -89,6 +106,7 @@ private:
   RdKafka::Topic *topic;
   RdKafka::Conf *conf;
   RdKafka::Conf *topic_conf;
+  DeliveryReport delivery_report;
 };
 
 } // namespace zeek::logging::writer

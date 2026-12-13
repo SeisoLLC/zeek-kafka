@@ -42,7 +42,12 @@ export {
         ## Destination kafka topic name
         const topic_name: string = "zeek" &redef;
 
-        ## 定义key名
+        ## Define which log column to use as the Kafka message key for partitioning.
+        ## If configured, the value of this column in each log record will be used as the message key.
+        ## Can be overridden per-filter via $config = table(["key_column"] = "col_name").
+        const key_column: string = "" &redef;
+
+        ## Define static key name (fallback if key_column is empty or unset)
         const key_name: string = "" &redef;
 
         ## 定义headers
